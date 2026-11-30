@@ -11,6 +11,8 @@ plugins {
 android {
     namespace = "com.example.llmchat"
     compileSdk = 36
+    // T6 集成：本机已装 build-tools 34/36/36.1，钉住 36.0.0 避免 AGP 默认 35.0.0 触发下载
+    buildToolsVersion = "36.0.0"
 
     defaultConfig {
         applicationId = "com.example.llmchat"
@@ -26,13 +28,16 @@ android {
         }
     }
 
+    // T6 集成：source/target 1.8——AGP 的 JdkImageTransform 只为 Java 9+ 源码构建 jdk image，
+    // 而其内部拉起 javac.exe 被沙箱拒绝（CreateProcess error=5）；降到 1.8 规避该 transform，
+    // 全部业务代码是 Kotlin + 生成代码，1.8 字节码满足所有依赖。
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
     }
 
     kotlinOptions {
-        jvmTarget = "17"
+        jvmTarget = "1.8"
     }
 
     buildFeatures {

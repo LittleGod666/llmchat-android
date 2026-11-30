@@ -71,8 +71,7 @@ class ConversationRepository @Inject constructor(
 
     /**
      * 搜索：标题命中走 ConversationDao.observeSearch（LIKE）；
-     * 消息内容命中补搜（MessageDao 暂无 LIKE 查询，遍历各会话消息做包含匹配，
-     * 见交付总结「契约差异」——建议 lead 在 MessageDao 增加内容 LIKE 查询后替换此处）。
+     * 消息内容命中补搜走 MessageDao.searchConversationIds（内容 LIKE，T6 集成已替换逐会话遍历）。
      * 空查询等价于 observeListItems。
      */
     fun observeSearch(q: String): Flow<List<ConversationListItem>> {
@@ -84,13 +83,7 @@ class ConversationRepository @Inject constructor(
             messageVersion
         ) { titleHits, all, _ -> titleHits.map { it.id }.toSet() to all }
             .mapLatest { (titleIds, all) ->
-                val hitIds = titleIds.toMutableSet()
-                all.forEach { c ->
-                    if (c.id !in hitIds) {
-                        val msgs = messageDao.observeByConversation(c.id).first()
-                        if (msgs.any { it.content.contains(query, ignoreCase = true) }) hitIds += c.id
-                    }
-                }
+                val hitIds = titleIds + messageDao.searchConversationIds(query)
                 all.filter { it.id in hitIds }.map { it.toListItem() }
             }
     }

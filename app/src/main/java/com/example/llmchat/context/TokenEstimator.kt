@@ -22,7 +22,8 @@ import kotlinx.coroutines.flow.first
  */
 @Singleton
 class TokenEstimator @Inject constructor(
-    private val settingsDataStore: SettingsDataStore
+    // 可空仅为纯 JVM 单元测试留缝（传 null 时用默认系数），Hilt 仍注入真实实例
+    private val settingsDataStore: SettingsDataStore?
 ) {
 
     /** 全局校准系数（SettingsDataStore.tokenCalibFactor 镜像） */
@@ -38,7 +39,7 @@ class TokenEstimator @Inject constructor(
 
     /** 从 SettingsDataStore 刷新全局校准系数（估算前调用一次即可） */
     suspend fun syncCalibration() {
-        defaultFactor = settingsDataStore.tokenCalibFactor.first()
+        settingsDataStore?.let { defaultFactor = it.tokenCalibFactor.first() }
     }
 
     /** 设置/覆盖每模型校准系数 */

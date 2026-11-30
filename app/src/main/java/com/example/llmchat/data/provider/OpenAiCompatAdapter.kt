@@ -29,7 +29,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
  * OpenAI 兼容协议适配器（契约 §5）：
  * POST {baseUrl}/chat/completions，body 用 kotlinx.serialization 序列化；
  * SSE 逐行读 "data: "，"[DONE]" 结束；解析 choices[0].delta.content；
- * 错误映射到 StreamChunk.Error（401/429 retryable，文案按契约 §9）。
+ * 错误映射到 StreamChunk.Error（401 不重试、429 retryable 退避，文案按契约 §9）。
  */
 class OpenAiCompatAdapter @Inject constructor(
     private val client: OkHttpClient,
@@ -159,7 +159,7 @@ class OpenAiCompatAdapter @Inject constructor(
 
     /** HTTP 错误映射（契约 §9 文案：401「API Key 无效」、429「请求限流，已退避重试」） */
     private fun httpError(code: Int, body: String?): StreamChunk.Error = when (code) {
-        401 -> StreamChunk.Error(code, "API Key 无效", retryable = true)
+        401 -> StreamChunk.Error(code, "API Key 无效", retryable = false)
         429 -> StreamChunk.Error(code, "请求限流，已退避重试", retryable = true)
         else -> {
             val message = runCatching {

@@ -53,4 +53,8 @@ interface MessageDao {
     /** 会话内消息总数 */
     @Query("SELECT COUNT(*) FROM messages WHERE conversationId = :conversationId")
     suspend fun countByConversation(conversationId: Long): Int
+
+    /** 内容模糊命中的会话 id（T6 集成：供会话搜索补搜使用，替代逐会话遍历） */
+    @Query("SELECT DISTINCT conversationId FROM messages WHERE content LIKE '%' || :q || '%'")
+    suspend fun searchConversationIds(q: String): List<Long>
 }

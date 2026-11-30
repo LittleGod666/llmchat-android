@@ -52,7 +52,7 @@ class CompactionEngine @Inject constructor(
     // ---------- 分段：每段 turnsPerSegment 轮（1 轮 ≈ 2 条消息） ----------
     /** 把可压缩消息按轮次切成段（每段最多 turnsPerSegment * 2 条，按时间顺序） */
     fun segmentMessages(messages: List<MessageEntity>, turnsPerSegment: Int): List<List<MessageEntity>> {
-        val size = (turnsPerSegment.coerceAtLeast(1)) * MESSAGES_PER_TURN
+        val size = (turnsPerSegment.coerceAtLeast(1)) * ContextWindowManager.MESSAGES_PER_TURN
         return messages.chunked(size)
     }
 

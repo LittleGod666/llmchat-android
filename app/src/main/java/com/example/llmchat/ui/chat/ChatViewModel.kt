@@ -3,7 +3,6 @@ package com.example.llmchat.ui.chat
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.llmchat.context.ContextWindowManager
 import com.example.llmchat.context.TokenEstimator
 import com.example.llmchat.data.local.dao.PersonaDao
 import com.example.llmchat.data.local.dao.ProviderDao
@@ -17,6 +16,7 @@ import com.example.llmchat.di.IoDispatcher
 import com.example.llmchat.domain.model.ApiMessage
 import com.example.llmchat.domain.model.ChatRequest
 import com.example.llmchat.domain.model.StreamChunk
+import com.example.llmchat.domain.usecase.BuildContext
 import com.example.llmchat.domain.usecase.GenerateSummary
 import com.example.llmchat.domain.usecase.MergeSummary
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -77,7 +77,7 @@ class ChatViewModel @Inject constructor(
     private val providerDao: ProviderDao,                    // T1：读 baseUrl（ProviderRepository 的 CRUD 方法名未进契约，集中于此便于替换）
     private val personaDao: PersonaDao,                      // T1：人格兜底（providerId / model）
     private val adapter: LlmProviderAdapter,                 // T2：streamChat
-    private val contextWindowManager: ContextWindowManager,  // T4：请求装配
+    private val buildContext: BuildContext,                  // T4：三层装配（BuildContext use case）
     private val tokenEstimator: TokenEstimator,              // T4：token 估算
     private val generateSummary: GenerateSummary,            // T4：分段结构化摘要
     private val mergeSummary: MergeSummary,                  // T4：摘要的摘要
@@ -112,6 +112,9 @@ class ChatViewModel @Inject constructor(
 
     private val budgetFlow = MutableStateFlow(Budget())
 
+    /** token 占用条数据源：BuildContext 三层装配的真实估算（usedTokens / budgetTokens） */
+    private val tokenUsage = MutableStateFlow<Pair<Int, Int>?>(null)
+
     init {
         // 预算与压缩阈值来自 SettingsDataStore
         viewModelScope.launch {
@@ -121,6 +124,13 @@ class ChatViewModel @Inject constructor(
                 settings.compactionThresholdPct,
                 settings.autoCompact
             ) { w, r, t, a -> Budget(w, r, t, a) }.collect { budgetFlow.value = it }
+        }
+        // token 占用：消息变化时用 BuildContext 重算（失败时保留估算兜底）
+        viewModelScope.launch {
+            repository.observeMessages(conversationId).collect {
+                val built = runCatching { buildContext.build(conversationId) }.getOrNull()
+                tokenUsage.value = built?.let { it.usedTokens to it.budgetTokens }
+            }
         }
     }
 
@@ -156,6 +166,10 @@ class ChatViewModel @Inject constructor(
             // 预算 = contextWindow - maxResponseTokens - 5%（契约 §8）
             budgetTokens = ((budget.window * 0.95f) - budget.maxResponse).toInt().coerceAtLeast(1)
         )
+    }.combine(tokenUsage) { state, usage ->
+        // token 占用条数据源改为 BuildContext 的 usedTokens/budgetTokens（T6 集成）
+        if (usage == null) state
+        else state.copy(usedTokens = usage.first, budgetTokens = usage.second)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatUiState())
 
     // ==================== 对外动作 ====================
@@ -228,9 +242,9 @@ class ChatViewModel @Inject constructor(
         if (isCompacting.value || isGenerating.value) return
         viewModelScope.launch {
             isCompacting.value = true
-            val ok = runCompactionOnce()
+            val msg = runCompactionOnce()
             isCompacting.value = false
-            _notice.value = if (ok) "压缩完成" else "压缩失败，请重试"
+            _notice.value = msg
         }
     }
 
@@ -437,34 +451,38 @@ class ChatViewModel @Inject constructor(
         return Triple(temperature, topP, maxTokens)
     }
 
-    // ==================== T4 接口调用集中区（T6 集成如签名不同只改下面三处） ====================
+    // ==================== T4 接口调用集中区（T6 已按 T4 实际签名接线） ====================
 
     /**
-     * 请求装配（契约 §8 三层装配）。
-     * 假定签名：suspend fun ContextWindowManager.buildContext(conversationId: Long): List<ApiMessage>
-     * （若 T4 落地为 BuildContext use case 或返回更丰富的结构，只改本函数）。
+     * 请求装配（契约 §8 三层装配）：BuildContext.build(...) 返回 BuiltContext，
+     * 取 .messages 作为请求消息。
      */
     private suspend fun buildApiMessages(): List<ApiMessage> =
-        contextWindowManager.buildContext(conversationId)
+        buildContext.build(conversationId).messages
 
-    /**
-     * Token 估算（契约 §8 TokenEstimator 加权字符启发式）。
-     * 假定签名：fun TokenEstimator.estimate(text: String): Int
-     */
+    /** Token 估算（契约 §8 TokenEstimator 加权字符启发式）。 */
     private fun estimateTokens(text: String): Int = tokenEstimator.estimate(text)
 
     /**
-     * 执行一次压缩：GenerateSummary（分段结构化摘要）+ MergeSummary（金字塔「摘要的摘要」）。
-     * 假定签名：suspend operator fun invoke(conversationId: Long)（返回类型不敏感，只依赖成功/抛异常）。
+     * 执行一次压缩：GenerateSummary.generate（分段结构化摘要）+ MergeSummary（金字塔「摘要的摘要」）。
+     * 【编辑保护】MergeSummary 两段式：merge() 只出预览；仅当 needsConfirm=false 才 confirmMerge() 落库；
+     * needsConfirm=true（用户编辑过的摘要参与合并）绝不静默确认，提示用户到批次详情页确认。
      */
-    private suspend fun runCompactionOnce(): Boolean = try {
-        generateSummary(conversationId)
-        mergeSummary(conversationId)
-        true
+    private suspend fun runCompactionOnce(): String = try {
+        generateSummary.generate(conversationId)
+        val preview = mergeSummary.merge(conversationId)
+        when {
+            preview.error != null -> "摘要已生成，合并失败：${preview.error}"
+            preview.notNeeded -> "压缩完成"
+            preview.needsConfirm ->
+                "压缩完成。你编辑过的摘要参与了合并，已保留你的版本：请到「上下文 → 批次详情」确认后再合并"
+            mergeSummary.confirmMerge(preview) -> "压缩完成（摘要已合并）"
+            else -> "压缩完成，但合并落库失败，请重试"
+        }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        false
+        "压缩失败，请重试"
     }
 
     // ==================== 自动压缩 ====================
@@ -481,9 +499,9 @@ class ChatViewModel @Inject constructor(
         val threshold = (b.window * b.thresholdPct).toInt()
         if (threshold <= 0 || used < threshold) return
         isCompacting.value = true
-        val ok = runCompactionOnce()
+        val msg = runCompactionOnce()
         isCompacting.value = false
-        if (!ok) _notice.value = "自动压缩失败，已继续发送"
+        if (msg.contains("失败")) _notice.value = "自动压缩：$msg，已继续发送"
     }
 
     // ==================== 错误分类（契约 §9 文案） ====================

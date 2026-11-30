@@ -20,3 +20,8 @@ build/
 # 日志与临时文件
 *.log
 tmp/
+.tmp/
+
+# 构建环境重定向目录（沙箱构建时生成，见 README）
+.gradle-home/
+.android-home/
