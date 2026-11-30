@@ -211,6 +211,48 @@ class ProvidersViewModel @Inject constructor(
         }
     }
 
+    // ---------- 从 API 拉取模型列表（DeepSeek GET /models） ----------
+
+    /**
+     * 用当前表单的 baseUrl/Key 拉取模型列表，成功后替换表单 models。
+     * 编辑已存服务商且 Key 留空时用库内解密 Key。
+     */
+    fun pullModelsFromApi() {
+        val form = _uiState.value.form
+        if (form.baseUrl.isBlank()) {
+            _uiState.update { it.copy(testResult = "✗ Base URL 不能为空") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(testing = true, testResult = null) }
+            val key = when {
+                form.apiKey.isNotBlank() -> form.apiKey.trim()
+                form.id != null -> repository.decryptedKey(form.id)
+                else -> ""
+            }
+            val result = repository.listModels(form.baseUrl, key)
+            _uiState.update { state ->
+                result.fold(
+                    onSuccess = { models ->
+                        val ids = models.map { it.id }.filter { it.isNotBlank() }.distinct()
+                        if (ids.isEmpty()) {
+                            state.copy(testing = false, testResult = "✗ 服务端未返回任何模型")
+                        } else {
+                            state.copy(
+                                testing = false,
+                                form = state.form.copy(models = ids),
+                                testResult = "✓ 拉取成功，共 ${ids.size} 个模型"
+                            )
+                        }
+                    },
+                    onFailure = { e ->
+                        state.copy(testing = false, testResult = "✗ ${e.message}")
+                    }
+                )
+            }
+        }
+    }
+
     // ---------- JSON 工具 ----------
 
     /** 模型列表 -> modelsJson */

@@ -6,9 +6,11 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.llmchat.data.local.dao.PersonaDao
+import com.example.llmchat.data.local.dao.ProviderDao
 import com.example.llmchat.data.local.entity.PersonaEntity
 import com.example.llmchat.data.repository.ConversationListItem
 import com.example.llmchat.data.repository.ConversationRepository
+import com.example.llmchat.data.repository.ProviderRepository
 import com.example.llmchat.domain.usecase.ImportConversation
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -18,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -37,6 +40,15 @@ data class ImportUiState(
     val error: String? = null
 )
 
+/** 主页余额胶囊状态 */
+data class BalanceUiState(
+    val visible: Boolean = false,
+    val providerName: String = "",
+    val display: String = "", // 如 "¥12.34" 或 "¥12.34 / $1.00"
+    val loading: Boolean = false,
+    val failed: Boolean = false
+)
+
 /**
  * 会话列表 ViewModel（契约 §6：hiltViewModel() 在 ConversationsScreen 内部获取）。
  * 会话列表 + 末条消息预览 + 搜索（标题 LIKE + 消息内容补搜，见 ConversationRepository.observeSearch）；
@@ -47,6 +59,8 @@ data class ImportUiState(
 class ConversationsViewModel @Inject constructor(
     private val repository: ConversationRepository,
     personaDao: PersonaDao,
+    private val providerDao: ProviderDao,
+    private val providerRepository: ProviderRepository,
     @ApplicationContext private val context: Context,
     private val importConversation: ImportConversation
 ) : ViewModel() {
@@ -56,6 +70,53 @@ class ConversationsViewModel @Inject constructor(
     /** 导入状态 */
     private val _importState = MutableStateFlow(ImportUiState())
     val importState: StateFlow<ImportUiState> = _importState
+
+    /** 余额胶囊状态 */
+    private val _balanceState = MutableStateFlow(BalanceUiState())
+    val balanceState: StateFlow<BalanceUiState> = _balanceState
+
+    init {
+        refreshBalance()
+    }
+
+    /**
+     * 刷新主页余额：取第一个启用的服务商（与聊天兜底链同源），
+     * 失败静默显示「余额不可用」，不影响主流程。
+     */
+    fun refreshBalance() {
+        viewModelScope.launch {
+            _balanceState.value = _balanceState.value.copy(loading = true, failed = false)
+            val provider = providerDao.observeAll().first().firstOrNull { it.enabled }
+            if (provider == null) {
+                _balanceState.value = BalanceUiState()
+                return@launch
+            }
+            _balanceState.value = _balanceState.value.copy(visible = true, providerName = provider.name)
+            val result = providerRepository.fetchBalance(provider.id)
+            _balanceState.value = result.fold(
+                onSuccess = { balance ->
+                    val display = balance.infos.joinToString(" / ") { info ->
+                        val symbol = when (info.currency) {
+                            "CNY" -> "¥"
+                            "USD" -> "$"
+                            else -> info.currency + " "
+                        }
+                        symbol + info.totalBalance
+                    }
+                    BalanceUiState(
+                        visible = true,
+                        providerName = provider.name,
+                        display = if (display.isBlank()) "余额不可用" else display,
+                        loading = false,
+                        failed = !balance.isAvailable
+                    )
+                },
+                onFailure = {
+                    BalanceUiState(visible = true, providerName = provider.name, loading = false, failed = true)
+                }
+            )
+        }
+    }
 
     val uiState: StateFlow<ConversationsUiState> = queryFlow
         .flatMapLatest { q ->

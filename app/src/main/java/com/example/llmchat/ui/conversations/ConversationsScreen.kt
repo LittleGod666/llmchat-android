@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -75,6 +76,7 @@ fun ConversationsScreen(
 ) {
     val viewModel: ConversationsViewModel = hiltViewModel()
     val state by viewModel.uiState.collectAsState()
+    val balanceState by viewModel.balanceState.collectAsState()
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
@@ -110,39 +112,45 @@ fun ConversationsScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("会话") },
-                actions = {
-                    IconButton(onClick = { topMenuOpen = true }) {
-                        Icon(Icons.Filled.MoreVert, contentDescription = "更多")
+            Column {
+                TopAppBar(
+                    title = { Text("会话") },
+                    actions = {
+                        IconButton(onClick = { topMenuOpen = true }) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "更多")
+                        }
+                        DropdownMenu(expanded = topMenuOpen, onDismissRequest = { topMenuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("导入会话（JSON/TXT）") },
+                                onClick = {
+                                    topMenuOpen = false
+                                    importLauncher.launch(arrayOf("application/json", "text/plain", "text/markdown", "*/*"))
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("服务商管理") },
+                                onClick = { topMenuOpen = false; onOpenProviders() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("人格管理") },
+                                onClick = { topMenuOpen = false; onOpenPersonas() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("提示词模板") },
+                                onClick = { topMenuOpen = false; onOpenPrompts() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("设置") },
+                                onClick = { topMenuOpen = false; onOpenSettings() }
+                            )
+                        }
                     }
-                    DropdownMenu(expanded = topMenuOpen, onDismissRequest = { topMenuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text("导入会话（JSON/TXT）") },
-                            onClick = {
-                                topMenuOpen = false
-                                importLauncher.launch(arrayOf("application/json", "text/plain", "text/markdown", "*/*"))
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("服务商管理") },
-                            onClick = { topMenuOpen = false; onOpenProviders() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("人格管理") },
-                            onClick = { topMenuOpen = false; onOpenPersonas() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("提示词模板") },
-                            onClick = { topMenuOpen = false; onOpenPrompts() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("设置") },
-                            onClick = { topMenuOpen = false; onOpenSettings() }
-                        )
-                    }
-                }
-            )
+                )
+                BalanceChip(
+                    state = balanceState,
+                    onRefresh = { viewModel.refreshBalance() }
+                )
+            }
         },
         floatingActionButton = {
             FloatingActionButton(onClick = { showNewDialog = true }) {
@@ -265,6 +273,56 @@ fun ConversationsScreen(
                 }
             }
         )
+    }
+}
+
+/**
+ * 主页余额胶囊（DeepSeek /user/balance）：顶栏下方一行；
+ * 点击刷新；查询失败/账户不可用显示「余额不可用」。
+ */
+@Composable
+private fun BalanceChip(state: BalanceUiState, onRefresh: () -> Unit) {
+    if (!state.visible) return
+    Surface(
+        tonalElevation = 1.dp,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .clickable(onClick = onRefresh)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = if (state.failed) "余额不可用" else state.display,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (state.failed) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = state.providerName,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            if (state.loading) {
+                Text(
+                    text = "刷新中…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Icon(
+                    Icons.Filled.Refresh,
+                    contentDescription = "刷新余额",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
     }
 }
 

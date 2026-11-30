@@ -105,6 +105,7 @@ fun ProvidersScreen(onBack: () -> Unit) {
                         testing = state.testing,
                         onUpdate = viewModel::updateForm,
                         onTest = { viewModel.testConnection() },
+                        onPullModels = viewModel::pullModelsFromApi,
                         onSave = viewModel::save,
                         onCancel = viewModel::cancelEdit
                     )
@@ -143,6 +144,7 @@ private fun ProviderForm(
     testing: Boolean,
     onUpdate: ((ProviderFormState) -> ProviderFormState) -> Unit,
     onTest: () -> Unit,
+    onPullModels: () -> Unit,
     onSave: () -> Unit,
     onCancel: () -> Unit
 ) {
@@ -216,6 +218,14 @@ private fun ProviderForm(
                 }) {
                     Icon(Icons.Default.Add, contentDescription = "添加模型")
                 }
+            }
+            // 从 API 拉取模型列表（DeepSeek GET /models），成功后整体替换上方列表
+            OutlinedButton(
+                onClick = onPullModels,
+                enabled = !testing,
+                modifier = Modifier.padding(top = 4.dp)
+            ) {
+                Text(if (testing) "拉取中…" else "从 API 拉取模型")
             }
 
             // 默认参数
