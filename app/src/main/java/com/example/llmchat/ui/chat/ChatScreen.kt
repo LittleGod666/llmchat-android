@@ -6,6 +6,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,6 +17,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -44,6 +47,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,7 +71,7 @@ import com.example.llmchat.data.repository.ConversationRepository
  * 顶栏 token 占用条（LinearProgressIndicator + 已用/预算）、手动「压缩」按钮（触发后显示进度）、
  * 导航入口 onOpenCompaction(conversationId)。深浅色随 LlmChatTheme。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
     conversationId: Long, onBack: () -> Unit, onOpenCompaction: (Long) -> Unit
@@ -131,54 +135,68 @@ fun ChatScreen(
             }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
-        bottomBar = {
+    ) { padding ->
+        val listState = rememberLazyListState()
+        // 键盘可见性：弹出/收起输入法时自动滚到底部
+        val imeVisible = WindowInsets.isImeVisible
+        // 新消息 / 流式增长 / 键盘弹起时滚到底
+        LaunchedEffect(state.messages.size, state.isGenerating, imeVisible) {
+            if (state.messages.isNotEmpty()) {
+                if (imeVisible) {
+                    // 键盘弹出动画期间布局高度持续变化，立即滚动会被 clamp 到中途位置；
+                    // 等布局稳定后瞬时滚到底，并做一次延迟校正
+                    delay(350)
+                    listState.scrollToItem(state.messages.size - 1)
+                    delay(250)
+                    listState.scrollToItem(state.messages.size - 1)
+                } else {
+                    listState.animateScrollToItem(state.messages.size - 1)
+                }
+            }
+        }
+        // 整列只做一次 imePadding：键盘弹起时输入栏贴键盘、消息区自适应缩高。
+        // （修复：此前 LazyColumn 与 bottomBar/ChatInputBar 各做一次 imePadding，
+        //   键盘弹起双重扣减导致消息区被压成空白）
+        Column(modifier = Modifier.fillMaxSize().padding(padding).imePadding()) {
+            if (state.messages.isEmpty() && !state.isGenerating) {
+                Box(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("开始和 AI 对话吧", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(state.messages, key = { it.id }) { message ->
+                        val isLast = message.id == state.messages.lastOrNull()?.id
+                        MessageBubble(
+                            message = message,
+                            isStreamingThis = state.isGenerating && isLast && message.role == "assistant",
+                            canRegenerate = isLast && message.role == "assistant" && !state.isGenerating,
+                            onCopy = {
+                                clipboard.setText(AnnotatedString(viewModel.copyText(message)))
+                            },
+                            onEdit = {
+                                editText = message.content
+                                editingMessage = message
+                            },
+                            onDelete = { viewModel.deleteMessage(message) },
+                            onRegenerate = { viewModel.regenerate() }
+                        )
+                    }
+                }
+            }
             ChatInputBar(
                 isGenerating = state.isGenerating,
                 onSend = { viewModel.send(it) },
                 onStop = { viewModel.stop() },
                 onInsertPrompt = { viewModel.onInsertPrompt() }
             )
-        }
-    ) { padding ->
-        val listState = rememberLazyListState()
-        // 新消息 / 流式增长时滚到底
-        LaunchedEffect(state.messages.size, state.isGenerating) {
-            if (state.messages.isNotEmpty()) {
-                listState.animateScrollToItem(state.messages.size - 1)
-            }
-        }
-        if (state.messages.isEmpty() && !state.isGenerating) {
-            Box(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("开始和 AI 对话吧", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize().padding(padding).imePadding(),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(state.messages, key = { it.id }) { message ->
-                    val isLast = message.id == state.messages.lastOrNull()?.id
-                    MessageBubble(
-                        message = message,
-                        isStreamingThis = state.isGenerating && isLast && message.role == "assistant",
-                        canRegenerate = isLast && message.role == "assistant" && !state.isGenerating,
-                        onCopy = {
-                            clipboard.setText(AnnotatedString(viewModel.copyText(message)))
-                        },
-                        onEdit = {
-                            editText = message.content
-                            editingMessage = message
-                        },
-                        onDelete = { viewModel.deleteMessage(message) },
-                        onRegenerate = { viewModel.regenerate() }
-                    )
-                }
-            }
         }
     }
 
@@ -358,7 +376,7 @@ private fun ChatInputBar(
 ) {
     var text by rememberSaveable { mutableStateOf("") }
     Surface(tonalElevation = 2.dp) {
-        Column(modifier = Modifier.fillMaxWidth().padding(8.dp).imePadding()) {
+        Column(modifier = Modifier.fillMaxWidth().padding(8.dp)) {
             Row(verticalAlignment = Alignment.Bottom) {
                 OutlinedTextField(
                     value = text,
