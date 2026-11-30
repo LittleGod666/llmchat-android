@@ -62,7 +62,11 @@ class GenerateSummary @Inject constructor(
     private val compactionEngine: CompactionEngine
 ) {
 
-    suspend fun generate(conversationId: Long): GenerateSummaryResult {
+    /**
+     * @param segmentTurnsOverride 分段大小（轮）覆盖。导入预压缩等大批量场景传较大值
+     *   避免按 recentTurnsK 拆出数百段、数百次 LLM 调用；常规压缩不传走设置值。
+     */
+    suspend fun generate(conversationId: Long, segmentTurnsOverride: Int? = null): GenerateSummaryResult {
         compactionEngine.markGenerating(conversationId, true)
         try {
             tokenEstimator.syncCalibration()
@@ -96,7 +100,7 @@ class GenerateSummary @Inject constructor(
                 return GenerateSummaryResult(emptyList(), 0, false, null)
             }
 
-            val segments = compactionEngine.segmentMessages(candidates, turns)
+            val segments = compactionEngine.segmentMessages(candidates, segmentTurnsOverride ?: turns)
             val batches = mutableListOf<CompactionBatchEntity>()
             var degraded = false
             var totalSaved = 0

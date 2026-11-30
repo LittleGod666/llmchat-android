@@ -1,6 +1,8 @@
 package com.example.llmchat.ui.conversations
 
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -30,6 +32,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -80,6 +83,13 @@ fun ConversationsScreen(
     var showNewDialog by remember { mutableStateOf(false) }
     var deletingItemId by remember { mutableStateOf<Long?>(null) }
 
+    val importState by viewModel.importState.collectAsState()
+
+    /** 导入会话：SAF 文件选择（JSON / TXT/MD），完成自动跳转新会话 */
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.startImport(it) { id -> onOpenChat(id) } }
+    }
+
     /** 导出：复制到剪贴板 + 系统分享 */
     fun export(conversationId: Long, markdown: Boolean) {
         scope.launch {
@@ -107,6 +117,13 @@ fun ConversationsScreen(
                         Icon(Icons.Filled.MoreVert, contentDescription = "更多")
                     }
                     DropdownMenu(expanded = topMenuOpen, onDismissRequest = { topMenuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text("导入会话（JSON/TXT）") },
+                            onClick = {
+                                topMenuOpen = false
+                                importLauncher.launch(arrayOf("application/json", "text/plain", "text/markdown", "*/*"))
+                            }
+                        )
                         DropdownMenuItem(
                             text = { Text("服务商管理") },
                             onClick = { topMenuOpen = false; onOpenProviders() }
@@ -213,6 +230,39 @@ fun ConversationsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { deletingItemId = null }) { Text("取消") }
+            }
+        )
+    }
+
+    // 导入会话：进行中进度 / 失败提示
+    if (importState.running || importState.error != null) {
+        AlertDialog(
+            onDismissRequest = { if (!importState.running) viewModel.dismissImportNotice() },
+            title = { Text(if (importState.error != null) "导入失败" else "导入会话") },
+            text = {
+                Column {
+                    if (importState.running) {
+                        Text(importState.phase.ifBlank { "处理中…" })
+                        if (importState.detail.isNotBlank()) {
+                            Text(
+                                importState.detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 8.dp)
+                            )
+                        }
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
+                        )
+                    } else {
+                        Text(importState.error ?: "")
+                    }
+                }
+            },
+            confirmButton = {
+                if (importState.error != null) {
+                    TextButton(onClick = { viewModel.dismissImportNotice() }) { Text("确定") }
+                }
             }
         )
     }
