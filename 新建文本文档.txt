@@ -1,0 +1,111 @@
+Android 15 大模型聊天应用 —— 技术方案与实施计划
+一、目标与成功标准
+在 C:\Users\1\zhuomian\chat 生成一个可直接用 Android Studio 打开编译的 Kotlin 原生 Android 工程（targetSdk 35 / Android 15，minSdk 31 / Android 12+），具备：
+
+多服务商 API 管理：自定义 baseUrl、API Key、模型列表、采样参数；以 DeepSeek 官方 API（OpenAI 兼容 /v1/chat/completions + SSE 流式）为核心协议，架构预留适配器接口，其它 OpenAI 兼容服务商（Kimi/Qwen/GLM/Ollama 等）零成本可用。
+自定义提示词：提示词模板库（带变量占位符），聊天中可插入。
+自定义人格（Persona）：名称/头像/系统提示词/绑定模型/采样参数/开场白，会话级绑定与切换。
+良好的上下文压缩：分层上下文 + 滚动摘要 + 原文可追溯，长会话（数百轮）不超 token 预算且保留关键信息。
+基础聊天体验：SSE 流式输出、停止/重试/编辑消息、Markdown 渲染 + 代码高亮、深浅色主题、会话管理（搜索/置顶/归档/导出）。
+验收口径：构造 200+ 条消息的长会话 → 自动压缩后请求 token 不超预算且摘要含关键事实；切换服务商/人格即时生效；401/429/断网有明确错误提示；gradlew assembleDebug 可产出 APK。
+
+二、技术选型
+层	选型
+语言/UI	Kotlin 2.x + Jetpack Compose + Material 3（动态取色，minSdk 31 天然支持）
+架构	单 Activity + Navigation Compose；MVVM + MVI（StateFlow/Channel）
+依赖注入	Hilt
+持久化	Room（会话/消息/服务商/人格/提示词/压缩记录）+ DataStore（设置）
+网络	OkHttp + Retrofit + kotlinx.serialization；SSE 用 OkHttp 响应体流式读取（source.readUtf8Line）
+Key 安全	Android Keystore + 加密存储（EncryptedSharedPreferences 或自封装 AES-GCM），DB 中只存密文
+Token 估算	加权字符启发式（中/英/代码不同系数，系数可按模型校准），不依赖 tiktoken（体积大）
+三、工程结构
+代码块
+
+
+app/src/main/java/com/example/llmchat/
+├── di/                 # Hilt 模块
+├── data/
+│   ├── local/          # Room: entity/dao/database、DataStore
+│   ├── remote/         # LlmApi、SseClient、请求/响应 DTO
+│   ├── provider/       # LlmProviderAdapter 接口 + DeepSeek/OpenAiCompat 实现
+│   └── repository/     # ConversationRepository、ProviderRepository、PersonaRepository…
+├── domain/
+│   ├── model/          # 领域模型
+│   └── usecase/        # SendMessage、BuildContext、CompactContext、EstimateTokens…
+├── context/            # ★ 上下文压缩引擎（核心模块，见第五节）
+└── ui/
+    ├── navigation/     # NavGraph
+    ├── chat/           # 聊天页（流式、Markdown、上下文指示条）
+    ├── conversations/  # 会话列表
+    ├── providers/      # 服务商管理
+    ├── personas/       # 人格管理
+    ├── prompts/        # 提示词库
+    └── settings/       # 设置（压缩策略、主题、导出/备份）
+Gradle：KTS + Version Catalog（gradle/libs.versions.toml），附 Gradle wrapper 与 README（编译步骤）。
+
+四、数据模型（Room）
+providers(id, name, base_url, api_key_encrypted, protocol, models_json, default_params_json, enabled, created_at)
+personas(id, name, avatar, system_prompt, provider_id, model, params_json, greeting, created_at)
+conversations(id, title, persona_id, provider_id, model, params_json, pinned, archived, context_config_json, created_at, updated_at)
+messages(id, conversation_id, role, content, token_estimate, status, error, pinned, superseded_by_batch, raw_json, created_at)
+compaction_batches(id, conversation_id, summary_content, summary_level, covered_msg_from, covered_msg_to, model_used, tokens_saved, created_at)
+prompt_templates(id, title, content, variables_json, created_at)
+消息永不物理删除压缩，只标记 superseded_by_batch，UI 可随时展开查看原文。
+
+五、上下文压缩引擎（核心设计）
+context/ContextWindowManager 三层结构，按固定顺序装配每次请求：
+
+持久层（不参与压缩）：全局指令 + 人格系统提示词 + 会话级提示词。
+摘要层：滚动摘要块（含历史摘要的摘要），由压缩任务生成。
+原文层：最近 K 轮消息原文 + pinned 消息（用户手动保护的关键消息）。
+预算：contextWindow - maxResponseTokens - 安全余量(5%)，token 用启发式估算。
+
+触发：估算 token > 阈值（默认 75%，可配置）自动触发；聊天页也提供手动「压缩」按钮。
+
+压缩算法：
+
+取原文层之外的旧消息，按轮次分段（每段约 N 轮，可配置）。
+用当前会话模型（或设置中指定的专用摘要模型，如 deepseek-chat）逐段生成结构化摘要：关键事实 / 结论与决定 / 用户偏好与约束 / 代码与文件状态 / 未决问题。
+新摘要与旧摘要合并：摘要总长超阈值时做「摘要的摘要」（金字塔层级，summary_level 记录）。
+写入 compaction_batches，关联被覆盖消息范围，计算 token 节省量。
+失败处理：摘要 API 失败重试 2 次；仍失败则降级为「保头保尾截断」（保留前几条 + 最近消息），并在 UI 标记"已降级压缩"。
+UI 反馈：聊天顶栏 token 占用条（已用/上限）、压缩历史时间线（可展开每批被压缩原文）、手动压缩/撤销压缩入口。
+
+六、核心功能设计
+1. 服务商管理
+Provider 编辑表单：名称、baseUrl（DeepSeek 官方预置 
+https://api.deepseek.com/v1
+）、API Key（加密存储）、模型列表（预置 deepseek-chat/deepseek-reasoner，支持手动增删）、默认参数（temperature/top_p/max_tokens/超时）。
+「测试连接」按钮（调 /v1/models 或发一条最小消息验证 Key）。
+LLMProviderAdapter 接口（streamChat(): Flow<StreamChunk>），当前实现 OpenAICompat（DeepSeek 即此格式），后续加协议只加实现不动业务层。
+2. 提示词与人格
+提示词库：标题 + 内容 + {{变量}} 占位符，聊天输入框一键插入并填变量。
+人格：名称、emoji/图片头像、系统提示词、绑定 provider+模型+采样参数、开场白。
+会话创建时选择人格，可随时切换（记录到消息元数据便于追溯）。
+system prompt 拼装顺序固定：全局指令 → 人格 → 会话提示词 →（摘要块随后作为 system 或首条 assistant 摘要消息注入）。
+3. 聊天体验
+SSE 流式渲染、停止生成（断开连接）、重新生成、编辑/删除消息、复制。
+Markdown 渲染（Markwon 或 Compose 自绘）：标题/列表/表格/代码块高亮 + 代码复制按钮。
+错误分类提示：401 Key 无效 / 429 限流（带退避重试）/ 超时 / 网络不可用。
+会话列表：搜索（FTS）、置顶、归档、自动标题（首问截断）、导出 Markdown/JSON、本地备份恢复。
+七、Android 15（targetSdk 35）适配
+Edge-to-edge 强制：全部页面 WindowCompat.setDecorFitsSystemWindows(false) + insets 处理。
+预测性返回（predictive back）适配。
+HTTPS 默认；自建 HTTP 服务需 networkSecurityConfig 显式放行（设置里提供说明）。
+无前台服务需求（纯网络请求），规避 FGS 限制；生成完成通知为可选项（P4）。
+八、实施分期
+阶段	内容
+P1	工程骨架（Gradle/Hilt/Navigation/Room）→ 服务商管理（含 DeepSeek 预置、Key 加密、连接测试）→ 聊天流式收发 + 消息持久化
+P2	人格管理 + 提示词库 + 会话绑定/切换
+P3	上下文压缩引擎：token 估算、三层装配、自动/手动压缩、摘要层级、压缩历史 UI、上下文占用条
+P4	Markdown/代码高亮打磨、会话搜索/导出/备份、设置页、错误处理完善、单元测试
+九、测试计划
+单元测试：token 估算（中英混合样例）；BuildContext（给定历史+预算 → 输出消息列表，含压缩边界用例）；摘要分段与层级合并。
+UI 冒烟：发消息 → 流式显示 → 落库 → 重开会话恢复。
+长会话验收：脚本生成 200+ 轮对话，验证自动压缩触发、请求不超预算、摘要保留关键事实、原文可展开。
+十、假设与风险
+协议：以 DeepSeek 官方 API 为第一目标（OpenAI 兼容格式）；架构上兼容其它 OpenAI 兼容服务商（不额外收费的工作量）。
+纯文本输入，附件接口预留不做实现。
+token 为估算值，提供每模型校准系数；压缩阈值按百分比配置，不依赖精确 tokenizer。
+摘要压缩会产生额外 API 调用（消耗 token），可在设置中指定摘要模型或关闭自动压缩。
+交付物为完整源码工程 + README；本机编译需要 Android Studio / JDK 17（工程附 wrapper，gradlew assembleDebug 出 APK）。

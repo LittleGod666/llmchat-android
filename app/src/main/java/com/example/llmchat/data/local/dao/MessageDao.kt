@@ -1,0 +1,56 @@
+package com.example.llmchat.data.local.dao
+
+import androidx.room.Dao
+import androidx.room.Delete
+import androidx.room.Insert
+import androidx.room.Query
+import androidx.room.Update
+import com.example.llmchat.data.local.entity.MessageEntity
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * 消息 DAO（契约 §3：observeByConversation 按 createdAt,id 升序 + 7 个特有方法）
+ */
+@Dao
+interface MessageDao {
+
+    @Insert
+    suspend fun insert(entity: MessageEntity): Long
+
+    @Update
+    suspend fun update(entity: MessageEntity)
+
+    @Delete
+    suspend fun delete(entity: MessageEntity)
+
+    @Query("SELECT * FROM messages WHERE id = :id")
+    fun observeById(id: Long): Flow<MessageEntity?>
+
+    /** 会话内消息（按 createdAt,id 升序） */
+    @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY createdAt ASC, id ASC")
+    fun observeByConversation(conversationId: Long): Flow<List<MessageEntity>>
+
+    /** 会话内最新一条消息 */
+    @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY createdAt DESC, id DESC LIMIT 1")
+    suspend fun latestByConversation(conversationId: Long): MessageEntity?
+
+    /** 会话内置顶消息 */
+    @Query("SELECT * FROM messages WHERE conversationId = :conversationId AND pinned = 1 ORDER BY createdAt ASC, id ASC")
+    suspend fun pinnedByConversation(conversationId: Long): List<MessageEntity>
+
+    /** 会话内 id 区间 [fromId, toId] 的消息 */
+    @Query("SELECT * FROM messages WHERE conversationId = :conversationId AND id >= :fromId AND id <= :toId ORDER BY id ASC")
+    suspend fun rangeIn(conversationId: Long, fromId: Long, toId: Long): List<MessageEntity>
+
+    /** 标记一批消息被压缩批次覆盖 */
+    @Query("UPDATE messages SET supersededByBatch = :batchId WHERE id IN (:ids)")
+    suspend fun setSuperseded(ids: List<Long>, batchId: Long)
+
+    /** 撤销压缩：清除批次覆盖标记 */
+    @Query("UPDATE messages SET supersededByBatch = NULL WHERE supersededByBatch = :batchId")
+    suspend fun clearSuperseded(batchId: Long)
+
+    /** 会话内消息总数 */
+    @Query("SELECT COUNT(*) FROM messages WHERE conversationId = :conversationId")
+    suspend fun countByConversation(conversationId: Long): Int
+}
