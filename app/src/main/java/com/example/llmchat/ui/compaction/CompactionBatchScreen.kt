@@ -345,7 +345,7 @@ fun CompactionBatchScreen(
                     }
                 }
             }
-            items(ui.revisions, key = { it.id }) { revision ->
+            items(ui.revisions, key = { "rev-${it.id}" }) { revision ->
                 RevisionRow(
                     revision = revision,
                     selected = revision.id in ui.selectedRevisionIds,
@@ -370,7 +370,7 @@ fun CompactionBatchScreen(
                     )
                 }
             }
-            items(ui.covered, key = { it.id }) { message ->
+            items(ui.covered, key = { "msg-${it.id}" }) { message ->
                 CoveredMessageRow(message = message)
             }
             // ---------- 遗漏检查面板 ----------

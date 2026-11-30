@@ -89,7 +89,7 @@ class ConversationRepository @Inject constructor(
     }
 
     private suspend fun ConversationEntity.toListItem(): ConversationListItem =
-        ConversationListItem(this, messageDao.latestByConversation(id))
+        ConversationListItem(this, messageDao.latestNonEmptyByConversation(id))
 
     // ==================== 会话 CRUD ====================
 

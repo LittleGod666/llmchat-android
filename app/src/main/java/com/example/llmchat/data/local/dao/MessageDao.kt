@@ -34,6 +34,10 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY createdAt DESC, id DESC LIMIT 1")
     suspend fun latestByConversation(conversationId: Long): MessageEntity?
 
+    /** 会话内最新一条有内容的消息（列表预览用：空内容的流式占位/错误消息不顶掉预览） */
+    @Query("SELECT * FROM messages WHERE conversationId = :conversationId AND content != '' ORDER BY createdAt DESC, id DESC LIMIT 1")
+    suspend fun latestNonEmptyByConversation(conversationId: Long): MessageEntity?
+
     /** 会话内置顶消息 */
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId AND pinned = 1 ORDER BY createdAt ASC, id ASC")
     suspend fun pinnedByConversation(conversationId: Long): List<MessageEntity>

@@ -35,7 +35,10 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -416,8 +419,16 @@ class ChatViewModel @Inject constructor(
         val provider = providerDao.observeById(providerId).first()
             ?: return Endpoint(error = "会话未绑定服务商，请先在服务商管理中配置")
         val apiKey = providerRepository.decryptedKey(providerId)   // T2 契约签名：suspend fun decryptedKey(id: Long): String
+        // 模型兜底链：会话 → 人格 → 服务商 modelsJson 的第一个模型
         val model = conv.model.ifBlank { persona?.model ?: "" }
-        if (model.isBlank()) return Endpoint(error = "会话未设置模型")
+            .ifBlank {
+                runCatching {
+                    (json.parseToJsonElement(provider.modelsJson) as? JsonArray)
+                        ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                        ?.firstOrNull { it.isNotBlank() }
+                }.getOrNull() ?: ""
+            }
+        if (model.isBlank()) return Endpoint(error = "服务商未配置模型，请先在服务商管理中添加模型")
         val params = parseParams(conv.paramsJson.ifBlank { "{}" }, persona?.paramsJson ?: "{}")
         return Endpoint(
             baseUrl = provider.baseUrl,
@@ -469,15 +480,21 @@ class ChatViewModel @Inject constructor(
      * needsConfirm=true（用户编辑过的摘要参与合并）绝不静默确认，提示用户到批次详情页确认。
      */
     private suspend fun runCompactionOnce(): String = try {
-        generateSummary.generate(conversationId)
-        val preview = mergeSummary.merge(conversationId)
+        val gen = generateSummary.generate(conversationId)
         when {
-            preview.error != null -> "摘要已生成，合并失败：${preview.error}"
-            preview.notNeeded -> "压缩完成"
-            preview.needsConfirm ->
-                "压缩完成。你编辑过的摘要参与了合并，已保留你的版本：请到「上下文 → 批次详情」确认后再合并"
-            mergeSummary.confirmMerge(preview) -> "压缩完成（摘要已合并）"
-            else -> "压缩完成，但合并落库失败，请重试"
+            gen.error != null -> "压缩失败：${gen.error}"
+            gen.batches.isEmpty() -> "没有可压缩的旧消息（最近的对话自动保留）"
+            else -> {
+                val preview = mergeSummary.merge(conversationId)
+                when {
+                    preview.error != null -> "摘要已生成，合并失败：${preview.error}"
+                    preview.notNeeded -> "压缩完成"
+                    preview.needsConfirm ->
+                        "压缩完成。你编辑过的摘要参与了合并，已保留你的版本：请到「上下文 → 批次详情」确认后再合并"
+                    mergeSummary.confirmMerge(preview) -> "压缩完成（摘要已合并）"
+                    else -> "压缩完成，但合并落库失败，请重试"
+                }
+            }
         }
     } catch (e: CancellationException) {
         throw e

@@ -18,6 +18,10 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * 生成压缩摘要的结果
@@ -65,12 +69,24 @@ class GenerateSummary @Inject constructor(
             val conversation = conversationDao.observeById(conversationId).first()
                 ?: return GenerateSummaryResult(emptyList(), 0, false, "会话不存在")
             val persona = conversation.personaId?.let { personaDao.observeById(it).first() }
+            // 服务商兜底链与 ChatViewModel.resolveEndpoint 一致：会话 → 人格 → 第一个启用的服务商
             val providerId = conversation.providerId ?: persona?.providerId
-                ?: return GenerateSummaryResult(emptyList(), 0, false, "会话未配置服务商")
-            val baseUrl = providerDao.observeById(providerId).first()?.baseUrl
+                ?: providerDao.observeAll().first().firstOrNull { it.enabled }?.id
+                ?: return GenerateSummaryResult(emptyList(), 0, false, "会话未配置服务商，请先在服务商管理中配置")
+            val provider = providerDao.observeById(providerId).first()
                 ?: return GenerateSummaryResult(emptyList(), 0, false, "服务商不存在")
+            val baseUrl = provider.baseUrl
             val apiKey = providerRepository.decryptedKey(providerId)
+            // 模型兜底链：设置的摘要模型 → 会话 → 人格 → 服务商 modelsJson 首个模型
             val summaryModel = settingsDataStore.summaryModel.first().ifBlank { conversation.model }
+                .ifBlank { persona?.model ?: "" }
+                .ifBlank {
+                    runCatching {
+                        (SUMMARY_JSON.parseToJsonElement(provider.modelsJson) as? JsonArray)
+                            ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                            ?.firstOrNull { it.isNotBlank() }
+                    }.getOrNull() ?: ""
+                }
             // 每段 N 轮与保留 K 轮同源配置
             val turns = settingsDataStore.recentTurnsK.first().coerceAtLeast(1)
 
@@ -126,6 +142,11 @@ class GenerateSummary @Inject constructor(
         } finally {
             compactionEngine.markGenerating(conversationId, false)
         }
+    }
+
+    private companion object {
+        /** modelsJson 解析用的轻量 Json 实例 */
+        val SUMMARY_JSON = Json { ignoreUnknownKeys = true }
     }
 
     /**

@@ -186,5 +186,7 @@ private data class ChatCompletionRequestDto(
     val temperature: Double? = null,
     @SerialName("top_p") val topP: Double? = null,
     @SerialName("max_tokens") val maxTokens: Int? = null,
-    val stream: Boolean = true
+    // 必须无默认值：kotlinx 默认 encodeDefaults=false，带默认值的 stream=true
+    // 恰好不被序列化，导致服务端按非流式返回普通 JSON（真机实测踩坑）
+    val stream: Boolean
 )
